@@ -90,10 +90,25 @@ pub fn songs(json: &str) -> Vec<Song> {
     };
     v.as_array().into_iter().flatten().filter_map(song).collect()
 }
-/// The recording that is as long as what is playing. In another one the words would come at the wrong time.
+/// Whether most of the letters in `lines` are Latin (English, Hinglish, and other romanized lyrics).
+fn is_latin(lines: &[Line]) -> bool {
+    let (mut latin, mut total) = (0usize, 0usize);
+    for c in lines.iter().flat_map(|l| l.text.chars()).filter(|c| c.is_alphabetic()) {
+        total += 1;
+        if c.is_ascii_alphabetic() || matches!(c, '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}') {
+            latin += 1;
+        }
+    }
+    total > 0 && latin * 2 > total
+}
+/// The recording that is as long as what is playing, preferring Latin-script lyrics when both exist.
+/// In a recording of another length the words would come at the wrong time.
 pub fn pick(songs: &[Song], duration: f64) -> Option<&Song> {
     let off = |s: &Song| (s.duration - duration).abs();
-    songs.iter().filter(|s| duration > 0.0 && off(s) <= 3.0).min_by(|a, b| off(a).total_cmp(&off(b)))
+    songs
+        .iter()
+        .filter(|s| duration > 0.0 && off(s) <= 3.0)
+        .min_by(|a, b| (!is_latin(&a.lines)).cmp(&!is_latin(&b.lines)).then_with(|| off(a).total_cmp(&off(b))))
 }
 /// The line at `t`, unless the first one is still to come.
 pub fn line_at(lines: &[Line], t: f64) -> Option<usize> {
@@ -140,5 +155,21 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!([199.0, 202.9, 210.0, 0.0].map(|d| pick(&s, d).map(|s| s.lines[0].text.as_str())), [Some("a"), Some("c"), None, None]);
         assert!(songs("<html>").is_empty());
+    }
+    #[test]
+    fn prefers_latin_lyrics_over_devanagari() {
+        let s = songs(
+            r#"[
+                {"duration":200.0,"syncedLyrics":"[00:01.00]तुम ही हो\n[00:05.00]अब तुम ही हो"},
+                {"duration":201.5,"syncedLyrics":"[00:01.00]Tum hi ho\n[00:05.00]Ab tum hi ho"}
+            ]"#,
+        );
+        assert_eq!(s.len(), 2);
+        // Even though the Devanagari entry matches the duration more closely, Latin/Hinglish wins within 3.0s.
+        assert_eq!(pick(&s, 200.0).map(|s| s.lines[0].text.as_str()), Some("Tum hi ho"));
+        // When only Devanagari is within 3.0s, it still falls back to it.
+        assert_eq!(pick(&s[..1], 200.0).map(|s| s.lines[0].text.as_str()), Some("तुम ही हो"));
+        assert!(!is_latin(&s[0].lines));
+        assert!(is_latin(&s[1].lines));
     }
 }
